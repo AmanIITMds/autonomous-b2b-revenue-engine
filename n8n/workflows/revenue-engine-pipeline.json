@@ -1,0 +1,52 @@
+{
+  "name": "Revenue Engine — Prospect Enrichment & Scoring Pipeline",
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "revenue-engine/prospect-enrichment", "responseMode": "onReceived" },
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.REVENUE_ENGINE_URL}}/api/v1/enrichment/run",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{ "name": "Authorization", "value": "=Bearer {{$env.REVENUE_ENGINE_TOKEN}}" }]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [{ "name": "prospect_id", "value": "={{$json.input.prospect_id}}" }]
+        }
+      },
+      "name": "Run Enrichment Waterfall",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.REVENUE_ENGINE_URL}}/api/v1/automation/callback",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "execution_id", "value": "={{$('Webhook Trigger').item.json.execution_id}}" },
+            { "name": "status", "value": "succeeded" },
+            { "name": "output", "value": "={{$json}}" }
+          ]
+        }
+      },
+      "name": "Callback Revenue Engine",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [720, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": { "main": [[{ "node": "Run Enrichment Waterfall", "type": "main", "index": 0 }]] },
+    "Run Enrichment Waterfall": { "main": [[{ "node": "Callback Revenue Engine", "type": "main", "index": 0 }]] }
+  }
+}
