@@ -11,7 +11,7 @@ from app.core.database import get_db
 from app.core.deps import Ctx, get_ctx, writer
 from app.core.security import verify_signature
 from app.integrations.n8n.client import SIGNATURE_HEADER, n8n_client
-from app.models import AutomationExecution, Company, Contact, OutboundEvent, Prospect, SuppressionEntry
+from app.models import EmailDraft, Organization, AutomationExecution, Company, Contact, OutboundEvent, Prospect, SuppressionEntry
 from app.models.mixins import utcnow
 from app.schemas import WorkflowTriggerRequest
 from app.services import automation as Auto
@@ -87,16 +87,20 @@ async def n8n_callback(
     db: Session = Depends(get_db),
 ):
     raw = await request.body()
-    if settings.n8n_webhook_secret and not verify_signature(raw, x_revenue_engine_signature, settings.n8n_webhook_secret):
+    if not verify_signature(raw, x_revenue_engine_signature, settings.n8n_webhook_secret):
         raise HTTPException(401, "Invalid webhook signature")
-    data = await request.json()
-    ex_id = uuid.UUID(data["execution_id"])
-    ex = db.get(AutomationExecution, ex_id)
+    data = await callback_data(request)
+    ex_id = identifier(data, "execution_id")
+    ex = db.get(AutomationExecution, ex_id, with_for_update=True)
     if not ex:
         raise HTTPException(404, "Execution not found")
-    ex.status = "succeeded" if data.get("status", "succeeded") == "succeeded" else "failed"
+    if ex.executor != "n8n" or ex.status != "awaiting_event":
+        raise HTTPException(409, "Execution is not awaiting a callback")
+    if data.get("status") not in ("succeeded", "failed"):
+        raise HTTPException(422, "Invalid callback status")
+    ex.status = data["status"]
     ex.output = data.get("output", {})
-    ex.error = data.get("error")
+    ex.error = str(data.get("error") or "")[:500] or None
     ex.finished_at = utcnow()
     db.commit()
     return {"ok": True}
@@ -109,12 +113,12 @@ async def clay_callback(
     db: Session = Depends(get_db),
 ):
     raw = await request.body()
-    if settings.clay_callback_secret and not verify_signature(raw, x_signature, settings.clay_callback_secret):
+    if not verify_signature(raw, x_signature, settings.clay_callback_secret):
         raise HTTPException(401, "Invalid Clay callback signature")
-    data = await request.json()
-    cid = data.get("company_id")
+    data = await callback_data(request)
+    cid = identifier(data, "company_id")
     if cid:
-        comp = db.get(Company, uuid.UUID(cid))
+        comp = db.get(Company, cid, with_for_update=True)
         if comp:
             for k in ("estimated_revenue", "employee_count", "industry", "technologies", "funding_stage"):
                 if data.get(k) is not None and not getattr(comp, k):
@@ -124,27 +128,74 @@ async def clay_callback(
     return {"ok": True}
 
 
+async def callback_data(request: Request) -> dict:
+    try:
+        data = await request.json()
+        if isinstance(data, dict):
+            return data
+    except ValueError:
+        pass
+    raise HTTPException(422, "Expected a JSON object")
+
+
+def identifier(data: dict, key: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(data.get(key)))
+    except ValueError:
+        raise HTTPException(422, f"Invalid {key}") from None
+
+
 @router.post("/webhooks/smartlead")
-async def smartlead_webhook(request: Request, db: Session = Depends(get_db)):
-    data = await request.json()
-    email = (data.get("to_email") or data.get("email") or "").lower()
-    ev_type = (data.get("event_type") or "").lower()
-    mapped = {"email_reply": "replied", "lead_unsubscribed": "unsubscribed", "email_open": "opened"}.get(ev_type, ev_type)
-    if email:
-        contact = db.execute(select(Contact).where(Contact.email == email)).scalars().first()
-        if contact:
-            prospect = db.execute(select(Prospect).where(Prospect.contact_id == contact.id)).scalars().first()
-            if mapped == "unsubscribed":
-                contact.unsubscribed = True
-                if not db.execute(select(SuppressionEntry).where(SuppressionEntry.organization_id == contact.organization_id,
-                                                                 SuppressionEntry.value == email)).scalar_one_or_none():
-                    db.add(SuppressionEntry(organization_id=contact.organization_id, value=email, kind="email", reason="unsubscribe"))
-            if prospect and mapped:
-                db.add(OutboundEvent(
-                    organization_id=contact.organization_id, prospect_id=prospect.id, event_type=mapped,
-                    provider="smartlead", provider_event_id=data.get("event_id"), is_simulated=False, details=data,
-                ))
-                if mapped == "replied" and not prospect.replied_at:
-                    prospect.replied_at = utcnow()
-            db.commit()
+async def smartlead_webhook(request: Request, x_signature: str | None = Header(default=None),
+                            db: Session = Depends(get_db)):
+    if not verify_signature(await request.body(), x_signature, settings.smartlead_webhook_secret):
+        raise HTTPException(401, "Invalid callback signature")
+    data = await callback_data(request)
+    org_id = identifier(data, "organization_id")
+    draft_id = identifier(data, "draft_id")
+    event_id = data.get("event_id")
+    kinds = {"email_sent": "sent", "email_reply": "replied", "lead_unsubscribed": "unsubscribed",
+             "email_open": "opened", "email_bounced": "bounced"}
+    kind = kinds.get(str(data.get("event_type")))
+    if not kind or not isinstance(event_id, str) or not 1 <= len(event_id) <= 120:
+        raise HTTPException(422, "Expected a supported event and event_id")
+    db.scalar(select(Organization.id).where(Organization.id == org_id).with_for_update())
+    key = f"smartlead-{event_id}"
+    if db.scalar(select(OutboundEvent.id).where(OutboundEvent.organization_id == org_id,
+                                                 OutboundEvent.provider_event_id == key)):
+        return {"ok": True, "duplicate": True}
+    draft = db.scalar(select(EmailDraft).where(EmailDraft.organization_id == org_id,
+                                               EmailDraft.id == draft_id).with_for_update())
+    if not draft or draft.is_demo:
+        raise HTTPException(404, "Unknown draft")
+    if draft.status not in ("queued", "sent", "uncertain"):
+        raise HTTPException(409, "Draft is not ready for events")
+    prospect = db.scalar(select(Prospect).where(Prospect.id == draft.prospect_id,
+                                               Prospect.organization_id == org_id))
+    email = str(data.get("to_email", "")).lower().strip()
+    if not prospect or not email or prospect.contact.organization_id != org_id or prospect.contact.email != email:
+        raise HTTPException(422, "Recipient mismatch")
+    if kind == "sent":
+        if draft.status == "sent":
+            return {"ok": True, "duplicate": True}
+        reservation = db.scalar(select(OutboundEvent).where(OutboundEvent.organization_id == org_id,
+            OutboundEvent.draft_id == draft.id, OutboundEvent.event_type == "reserved"))
+        if not reservation:
+            raise HTTPException(409, "Missing reservation")
+        reservation.event_type = "confirmed"
+        draft.status, draft.sent_at = "sent", utcnow()
+        prospect.contacted_at = prospect.contacted_at or draft.sent_at
+        if prospect.status in ("new", "enriched", "qualified", "crm_synced"):
+            prospect.status = "contacted"
+    elif kind == "unsubscribed":
+        prospect.contact.unsubscribed = True
+        if not db.scalar(select(SuppressionEntry.id).where(SuppressionEntry.organization_id == org_id,
+                                                          SuppressionEntry.value == email)):
+            db.add(SuppressionEntry(organization_id=org_id, value=email, kind="email", reason="unsubscribe"))
+    elif kind == "replied" and not prospect.replied_at:
+        prospect.replied_at = utcnow()
+    db.add(OutboundEvent(organization_id=org_id, campaign_id=draft.campaign_id, draft_id=draft.id,
+                         prospect_id=prospect.id, event_type=kind, provider="smartlead",
+                         provider_event_id=key, is_simulated=False))
+    db.commit()
     return {"ok": True}

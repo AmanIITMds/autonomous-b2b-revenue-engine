@@ -7,7 +7,8 @@ from fastapi.responses import Response
 from sqlalchemy import select
 
 from app.core.deps import Ctx, get_ctx, writer
-from app.models import ActivityLog, Experiment, ExperimentAssignment, ExperimentResult, OutboundEvent
+from app.core.errors import AppError, NotFound
+from app.models import Campaign, Prospect, ActivityLog, Experiment, ExperimentAssignment, ExperimentResult, OutboundEvent
 from app.schemas import ExperimentCreate, ExperimentEventSimRequest
 from app.services import analytics as A
 
@@ -69,6 +70,13 @@ def list_experiments(ctx: Ctx = Depends(get_ctx)):
 
 @router.post("/experiments", status_code=201)
 def create_experiment(body: ExperimentCreate, ctx: Ctx = Depends(writer)):
+    if body.campaign_id and not ctx.db.scalar(select(Campaign.id).where(
+        Campaign.id == body.campaign_id, Campaign.organization_id == ctx.org_id)):
+        raise NotFound("Campaign not found")
+    ids = body.assign_prospect_ids
+    if ids and len(ctx.db.scalars(select(Prospect.id).where(
+        Prospect.id.in_(ids), Prospect.organization_id == ctx.org_id)).all()) != len(ids):
+        raise AppError("Check prospect ownership and duplicate assignments")
     exp = Experiment(
         organization_id=ctx.org_id, name=body.name, hypothesis=body.hypothesis, campaign_id=body.campaign_id,
         control_label=body.control_label, treatment_label=body.treatment_label,
@@ -98,6 +106,13 @@ def recompute_experiment(experiment_id: uuid.UUID, ctx: Ctx = Depends(writer)):
 
 @router.post("/experiments/{experiment_id}/record-event")
 def record_experiment_event(experiment_id: uuid.UUID, body: ExperimentEventSimRequest, ctx: Ctx = Depends(writer)):
+    if not ctx.org.is_demo:
+        raise AppError("Synthetic events are limited to the demo", status_code=403)
+    if not ctx.db.scalar(select(Prospect.id).join(ExperimentAssignment, ExperimentAssignment.prospect_id == Prospect.id)
+                         .join(Experiment, ExperimentAssignment.experiment_id == Experiment.id)
+                         .where(Experiment.id == experiment_id, Experiment.organization_id == ctx.org_id,
+                                Prospect.id == body.prospect_id, Prospect.organization_id == ctx.org_id)):
+        raise NotFound("Assignment not found")
     ctx.db.add(OutboundEvent(
         organization_id=ctx.org_id, prospect_id=body.prospect_id, event_type=body.event_type,
         provider="experiment_recorded", is_simulated=ctx.org.is_demo,

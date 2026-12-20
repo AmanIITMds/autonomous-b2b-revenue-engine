@@ -44,7 +44,6 @@ def normalize_http_error(provider: str, exc: Exception) -> ProviderError:
         return ProviderError(provider, "timeout", "Request timed out", retryable=True)
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
-        text = exc.response.text[:300]
         if code in (401, 403):
             return ProviderError(provider, "auth", f"Authentication/permission error ({code})", status=code)
         if code == 404:
@@ -53,7 +52,7 @@ def normalize_http_error(provider: str, exc: Exception) -> ProviderError:
             return ProviderError(provider, "rate_limited", "Rate limit exceeded", status=code, retryable=True)
         if code >= 500:
             return ProviderError(provider, "server", f"Provider server error ({code})", status=code, retryable=True)
-        return ProviderError(provider, "bad_request", f"Rejected request ({code}): {text}", status=code)
+        return ProviderError(provider, "bad_request", f"Rejected request ({code})", status=code)
     if isinstance(exc, httpx.HTTPError):
         return ProviderError(provider, "network", type(exc).__name__, retryable=True)
     return ProviderError(provider, "unknown", type(exc).__name__)
@@ -102,5 +101,5 @@ class HttpProvider:
                 resp.raise_for_status()
                 return resp.json() if resp.content else {}
 
-        result, _ = with_retries(self.name, _do)
+        result, _ = with_retries(self.name, _do, attempts=3 if method.upper() == "GET" else 1)
         return result

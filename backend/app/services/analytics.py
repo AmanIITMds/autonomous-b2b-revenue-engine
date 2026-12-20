@@ -45,7 +45,7 @@ def overview_metrics(db: Session, org_id: uuid.UUID, *, days: int | None = None)
         drafts_q = drafts_q.where(EmailDraft.created_at >= since)
     drafts = list(db.execute(drafts_q).scalars())
     drafts_generated = len(drafts)
-    approved_msgs = sum(1 for d in drafts if d.status in ("approved", "sent"))
+    approved_msgs = sum(1 for d in drafts if d.status in ("approved", "queued", "sent"))
 
     ev_q = select(OutboundEvent.event_type, func.count(OutboundEvent.id)).where(OutboundEvent.organization_id == org_id)
     if since:
@@ -245,6 +245,8 @@ def compute_experiment_stats(db: Session, org_id: uuid.UUID, experiment_id: uuid
             select(func.count(func.distinct(OutboundEvent.prospect_id))).where(
                 OutboundEvent.organization_id == org_id,
                 OutboundEvent.prospect_id.in_(pids),
+                OutboundEvent.occurred_at >= exp.created_at,
+                *([OutboundEvent.campaign_id == exp.campaign_id] if exp.campaign_id else []),
                 OutboundEvent.event_type.in_(target_types),
             )
         ).scalar() or 0

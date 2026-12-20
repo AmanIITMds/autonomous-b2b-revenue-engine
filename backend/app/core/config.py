@@ -1,6 +1,6 @@
 """Application configuration loaded exclusively from environment variables.
 
-Secrets are never logged. Use `settings.public_summary()` for safe diagnostics.
+Do not log settings or provider credentials.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     redis_url: str | None = None
 
     jwt_secret_key: str = Field(default="dev-only-insecure-secret-change-me-0123456789")
-    jwt_algorithm: str = "HS256"
+    jwt_algorithm: Literal["HS256"] = "HS256"
     access_token_expire_minutes: int = 60 * 12
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -63,11 +63,14 @@ class Settings(BaseSettings):
 
     # n8n
     n8n_base_url: str | None = None
+    n8n_trigger_token: str | None = None
     n8n_api_key: str | None = None
     n8n_webhook_secret: str | None = None
 
     # Website research
-    website_fetch_enabled: bool = True
+    website_fetch_enabled: bool = False
+    smartlead_webhook_secret: str | None = None
+    enable_live_outbound: bool = False
     website_fetch_timeout_s: float = 8.0
     website_user_agent: str = "RevenueEngineBot/1.0 (+https://github.com/AmanIITMds/autonomous-b2b-revenue-engine)"
 
@@ -105,10 +108,32 @@ class Settings(BaseSettings):
             "redis": bool(self.redis_url),
         }.get(provider, False)
 
+    @property
+    def sandbox(self) -> bool:
+        return self.environment != "production" and not self.website_fetch_enabled and not any(
+            self.provider_configured(p) for p in ("gemini", "hubspot", "apollo", "clay", "smartlead", "n8n")
+        )
+
     def validate_production(self) -> None:
         if self.environment == "production":
-            if self.jwt_secret_key.startswith("dev-only") or len(self.jwt_secret_key) < 32:
+            if self.jwt_secret_key.lower().strip().startswith(("dev-only", "replace", "change")) or len(self.jwt_secret_key) < 32:
                 raise RuntimeError("JWT_SECRET_KEY must be set to a strong random value (>=32 chars) in production")
+            if self.n8n_base_url and not self.n8n_trigger_token:
+                raise RuntimeError("Configure N8N_TRIGGER_TOKEN for the authenticated webhook")
+            for url in (self.n8n_base_url, self.clay_webhook_url):
+                if url and not url.startswith("https://"):
+                    raise RuntimeError("Use HTTPS for provider endpoints")
+            if self.website_fetch_enabled:
+                raise RuntimeError("Direct website fetching requires isolated egress. Disable it in production.")
+            if self.enable_live_outbound and (
+                not self.smartlead_api_key or not self.smartlead_webhook_secret
+                or not self.public_base_url.startswith("https://")
+                or self.company_postal_address.startswith("Demo") or not self.company_postal_address.strip()
+            ):
+                raise RuntimeError("Live outreach requires Smartlead, signed callbacks, HTTPS and a postal address")
+            for secret in (self.clay_callback_secret, self.smartlead_webhook_secret, self.n8n_webhook_secret):
+                if secret and len(secret.strip()) < 32:
+                    raise RuntimeError("Callback secrets must contain at least 32 characters")
             if not self.is_postgres:
                 raise RuntimeError("DATABASE_URL must point to PostgreSQL in production")
 

@@ -17,7 +17,7 @@ class Base(DeclarativeBase):
 
 
 def _make_engine(url: str):
-    kwargs: dict = {"pool_pre_ping": True, "future": True}
+    kwargs: dict = {"hide_parameters": True, "pool_pre_ping": True, "future": True}
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False}
     else:

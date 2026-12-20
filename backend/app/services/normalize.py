@@ -109,7 +109,7 @@ def csv_safe(value) -> str:
     if value is None:
         return ""
     s = str(value)
-    return "'" + s if s.startswith(FORMULA_PREFIXES) else s
+    return "'" + s if s.startswith(FORMULA_PREFIXES) or s.lstrip().startswith(FORMULA_PREFIXES) else s
 
 
 def parse_int(value) -> int | None:

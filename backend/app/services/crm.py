@@ -6,7 +6,8 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.errors import NotFound
+from app.core.config import settings
+from app.core.errors import AppError, NotFound
 from app.integrations.base import ProviderError
 from app.integrations.hubspot.client import get_hubspot
 from app.models import CRMSyncRecord, Deal, Prospect
@@ -29,6 +30,8 @@ def sync_prospect_to_crm(
         raise NotFound("Prospect not found")
 
     hs = get_hubspot()
+    if not settings.sandbox and (hs.mode == "mock" or prospect.is_demo):
+        raise AppError("Configure HubSpot and select a real prospect", status_code=409)
     contact = prospect.contact
     company = prospect.company
     records: list[CRMSyncRecord] = []

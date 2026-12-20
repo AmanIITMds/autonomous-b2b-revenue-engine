@@ -11,8 +11,17 @@ export function AutomationCenterPage() {
   const workflows = useQuery({ queryKey: ['workflows'], queryFn: () => apiFetch('/automation/workflows') });
   const executions = useQuery({ queryKey: ['executions'], queryFn: () => apiFetch('/automation/executions') });
 
+  const prospects = useQuery({ queryKey: ['workflow-prospects'], queryFn: () => apiFetch('/prospects?page_size=100') });
+  const [pid, setPid] = useState('');
+  const target = prospects.data?.items?.find((p: any) => p.id === pid);
+  const needsTarget = ['crm_synchronization', 'ai_account_research', 'outbound_draft_generation'];
+  const dedicated: Record<string, string> = {
+    approved_campaign_execution: 'Use the approval queue',
+    prospect_ingestion: 'Use Prospect Discovery',
+    reply_tracking: 'Signed webhook',
+  };
   const triggerMut = useMutation({
-    mutationFn: (workflow_key: string) => apiFetch('/automation/trigger', { method: 'POST', body: JSON.stringify({ workflow_key, payload: {} }) }),
+    mutationFn: (workflow_key: string) => apiFetch('/automation/trigger', { method: 'POST', body: JSON.stringify({ workflow_key, payload: workflow_key === "ai_account_research" ? {company_id: target?.company?.id} : pid && workflow_key !== "analytics_refresh" ? {prospect_id: pid} : {} }) }),
     onSuccess: () => { setErr(null); qc.invalidateQueries({ queryKey: ['executions'] }); },
     onError: (e: any) => setErr(e.message),
   });
@@ -39,7 +48,11 @@ export function AutomationCenterPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
-          <CardHeader title="Workflow Catalog" subtitle="9 end-to-end GTM workflow templates" />
+          <CardHeader title="Workflow Catalog" subtitle="Choose a prospect for account-specific actions" />
+          <select className="m-3 p-2 text-sm border rounded max-w-xs" aria-label="Workflow prospect" value={pid} onChange={e => setPid(e.target.value)}>
+            <option value="">Batch mode</option>
+            {prospects.data?.items?.map((p: any) => <option key={p.id} value={p.id}>{p.contact.full_name} · {p.company?.name}</option>)}
+          </select>
           <div className="divide-y divide-slate-100 text-xs">
             {wfItems.map((w: any) => (
               <div key={w.id} className="p-4 flex items-center justify-between gap-3">
@@ -48,9 +61,10 @@ export function AutomationCenterPage() {
                   <p className="text-slate-500 mt-0.5">{w.description}</p>
                   <div className="text-[11px] text-slate-400 mt-1">Executor: {w.executor} · Trigger: {w.trigger_type}</div>
                 </div>
-                <Button size="sm" variant="secondary" onClick={() => triggerMut.mutate(w.key)} disabled={triggerMut.isPending}>
+                {dedicated[w.key] ? <span className="text-slate-500">{dedicated[w.key]}</span> :
+                <Button size="sm" variant="secondary" onClick={() => triggerMut.mutate(w.key)} disabled={!w.is_enabled || (w.executor === 'n8n' && !pid) || triggerMut.isPending || (needsTarget.includes(w.key) && !target) || (w.key === 'ai_account_research' && !target?.company?.id)}>
                   <Play className="w-3.5 h-3.5" />Run
-                </Button>
+                </Button>}
               </div>
             ))}
           </div>

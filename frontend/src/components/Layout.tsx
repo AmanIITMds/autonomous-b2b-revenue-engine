@@ -23,12 +23,16 @@ const NAV = [
 ];
 
 export function Layout() {
+  const [open, setOpen] = React.useState(false);
   const { user, org, logout } = useAuth();
 
   return (
-    <div className="min-h-screen flex bg-slate-50">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50">
       {/* Dark enterprise sidebar */}
-      <aside className="w-64 shrink-0 bg-slate-950 text-slate-300 flex flex-col border-r border-slate-800">
+      <button className="lg:hidden bg-slate-950 text-white text-left p-4 text-sm" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? '×  Close menu' : '☰  Revenue Engine'}
+      </button>
+      <aside className={`${open ? 'flex' : 'hidden'} lg:flex lg:w-64 shrink-0 bg-slate-950 text-slate-300 flex-col border-r border-slate-800`}>
         <div className="px-5 py-4 border-b border-slate-800">
           <div className="flex items-center gap-2 text-white font-semibold text-sm tracking-tight">
             <Building2 className="w-4 h-4 text-indigo-400 shrink-0" />
@@ -42,6 +46,7 @@ export function Layout() {
             const Icon = item.icon;
             return (
               <NavLink
+                onClick={() => setOpen(false)}
                 key={item.to}
                 to={item.to}
                 end={item.to === '/'}
@@ -84,12 +89,12 @@ export function Layout() {
             <div className="flex items-center gap-2">
               <DemoBadge />
               <span>
-                You are viewing a simulated HRTech SaaS workspace with fictional <code>.example</code> companies. External CRM/outbound sends are simulated unless live API keys are configured.
+                Fictional HRTech accounts. Revenue, CRM activity and email delivery are simulated.
               </span>
             </div>
           </div>
         )}
-        <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-6 overflow-x-auto max-w-[1440px] w-full mx-auto">
           <Outlet />
         </main>
       </div>

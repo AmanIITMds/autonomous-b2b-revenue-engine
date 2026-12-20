@@ -8,6 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models import Organization, OrganizationMember, User
@@ -52,7 +53,7 @@ def get_ctx(
         raise unauthorized
     user = db.get(User, user_id)
     org = db.get(Organization, org_id)
-    if not user or not user.is_active or not org:
+    if not user or not user.is_active or not org or (org.is_demo and not settings.sandbox):
         raise unauthorized
     return Ctx(
         user=user, org=org, role=member.role, db=db,

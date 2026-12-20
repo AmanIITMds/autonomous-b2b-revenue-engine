@@ -59,7 +59,7 @@ class ResearchOutput(BaseModel):
 
 def _ensure_source_documents(db: Session, org_id: uuid.UUID, company: Company) -> list[SourceDocument]:
     docs = list(db.execute(
-        select(SourceDocument).where(SourceDocument.organization_id == org_id, SourceDocument.company_id == company.id)
+        select(SourceDocument).where(SourceDocument.organization_id == org_id, SourceDocument.company_id == company.id).order_by(SourceDocument.fetched_at.desc())
     ).scalars())
     if docs or not company.domain:
         return docs
@@ -196,7 +196,7 @@ def run_account_research(db: Session, org_id: uuid.UUID, company_id: uuid.UUID, 
             output = ResearchOutput.model_validate(raw_dict)
             provider = "gemini"
             model_name = gemini.model
-        except ProviderError:
+        except (ProviderError, ValueError):
             output = _rule_based_extract(company, docs)
     else:
         output = _rule_based_extract(company, docs)
@@ -226,10 +226,12 @@ def run_account_research(db: Session, org_id: uuid.UUID, company_id: uuid.UUID, 
     existing = list(db.execute(
         select(BuyingSignal).where(BuyingSignal.organization_id == org_id, BuyingSignal.company_id == company.id, BuyingSignal.is_active.is_(True))
     ).scalars())
+    previous = {(s.category, s.evidence_url, s.evidence_excerpt): s for s in existing}
     for ex in existing:
         ex.is_active = False
 
     for sig, doc in valid_pairs:
+        prior = previous.get((sig.category, sig.evidence_url, sig.evidence_excerpt))
         db.add(BuyingSignal(
             organization_id=org_id,
             company_id=company.id,
@@ -245,7 +247,8 @@ def run_account_research(db: Session, org_id: uuid.UUID, company_id: uuid.UUID, 
             signal_strength=round(sig.signal_strength, 3),
             confidence=round(sig.confidence, 3),
             recommended_action=sig.recommended_action,
-            review_status="pending",
+            review_status=prior.review_status if prior else "pending",
+            reviewed_by=prior.reviewed_by if prior else None,
             is_active=True,
             is_demo=company.is_demo,
         ))

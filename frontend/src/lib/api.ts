@@ -1,12 +1,12 @@
 const TOKEN_KEY = 'rev_engine_token';
 
 export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return sessionStorage.getItem(TOKEN_KEY);
 }
 
 export function setToken(token: string | null) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  if (token) sessionStorage.setItem(TOKEN_KEY, token);
+  else sessionStorage.removeItem(TOKEN_KEY);
 }
 
 export class ApiError extends Error {
@@ -29,13 +29,16 @@ export async function apiFetch<T = any>(path: string, init: RequestInit = {}): P
     headers.set('Content-Type', 'application/json');
   }
   const resp = await fetch(`/api/v1${path}`, { ...init, headers });
+  if (resp.status === 401 && token && token === getToken()) {
+    window.dispatchEvent(new Event('session-expired'));
+  }
   if (resp.status === 204) return undefined as T;
   const text = await resp.text();
   let data: any = null;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    data = text;
+    throw new ApiError('Invalid response from the API. Check server configuration.', resp.status);
   }
   if (!resp.ok) {
     const msg = data?.error?.message || data?.detail || `Request failed (${resp.status})`;

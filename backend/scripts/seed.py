@@ -11,6 +11,9 @@ from app.demo.seed import DEMO_EMAIL, DEMO_PASSWORD, seed_demo_workspace  # noqa
 
 
 def main() -> None:
+    from app.core.config import settings
+    if not settings.sandbox:
+        raise SystemExit("Demo seed disabled")
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
         res = seed_demo_workspace(db)

@@ -10,7 +10,8 @@ Default weights: `icp_fit: 30`, `buying_intent: 30`, `company_growth: 15`, `tech
 Every `LeadScore` stores a JSON `breakdown` detailing exact points earned per factor.
 
 ## Optional ML Conversion Propensity (`scikit-learn`)
-- Splits labeled `won`/`lost` data into 75% train / 25% stratified test (prevents data leakage).
+- Splits labeled `won`/`lost` data into 75% train / 25% stratified test.
 - Compares a **LogisticRegression** baseline against **GradientBoostingClassifier**.
 - Reports **ROC-AUC, Precision, Recall, F1, and Brier Score**.
-- When fewer than 30 real historical outcomes exist, training uses an explicitly labelled **SIMULATED** dataset and marks `is_calibrated=False` so simulated propensity is never misrepresented as a calibrated conversion probability.
+- Real training requires at least 30 labeled records and four outcomes in each class. Synthetic fallback is limited to demo mode through the API. Stored artifacts contain numeric trees in JSON.
+- The random split is exploratory. Current engagement and company attributes may include information from after a conversion. Use point-in-time features and an out-of-time holdout before relying on these predictions. Scores are uncalibrated.

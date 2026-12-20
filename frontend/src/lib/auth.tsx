@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { apiFetch, getToken, setToken } from './api';
 
@@ -39,6 +40,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [org, setOrg] = useState<AuthOrg | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const cache = useQueryClient();
   const refresh = async () => {
     const tok = getToken();
     if (!tok) {
@@ -63,6 +65,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const applyAuth = (res: { access_token: string; user: AuthUser; organization: AuthOrg }) => {
+    cache.clear();
     setToken(res.access_token);
     setUser(res.user);
     setOrg(res.organization);
@@ -84,10 +87,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = () => {
+    cache.clear();
     setToken(null);
     setUser(null);
     setOrg(null);
   };
+
+  useEffect(() => {
+    window.addEventListener('session-expired', logout);
+    return () => window.removeEventListener('session-expired', logout);
+  }, [cache]);
 
   return (
     <AuthContext.Provider value={{ user, org, loading, login, register, demoLogin, logout, refresh }}>

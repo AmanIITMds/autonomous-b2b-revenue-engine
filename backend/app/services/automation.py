@@ -40,16 +40,18 @@ def ensure_default_workflows(db: Session, org_id: uuid.UUID) -> list[AutomationW
     existing = {w.key: w for w in db.execute(select(AutomationWorkflow).where(AutomationWorkflow.organization_id == org_id)).scalars()}
     created = []
     for key, name, desc, trig in WORKFLOW_CATALOG:
+        executor = "n8n" if key == "prospect_enrichment" and n8n_client.configured else "internal"
+        if key in existing and existing[key].executor != executor:
+            existing[key].executor = executor
         if key not in existing:
             wf = AutomationWorkflow(
                 organization_id=org_id, key=key, name=name, description=desc,
-                trigger_type=trig, executor="n8n" if n8n_client.configured else "internal",
+                trigger_type=trig, executor=executor,
                 n8n_webhook_path=f"revenue-engine/{key.replace('_', '-')}",
             )
             db.add(wf)
             created.append(wf)
-    if created:
-        db.flush()
+    db.flush()
     return list(db.execute(select(AutomationWorkflow).where(AutomationWorkflow.organization_id == org_id).order_by(AutomationWorkflow.name)).scalars())
 
 
@@ -93,14 +95,17 @@ def _run_internal_step(db: Session, org_id: uuid.UUID, workflow_key: str, payloa
         draft = outbound_svc.generate_draft(db, org, pid, actor_id=actor_id)
         return {"draft_id": str(draft.id), "status": draft.status}
 
-    return {"acknowledged": True, "workflow_key": workflow_key, "payload": payload}
+    if workflow_key == "analytics_refresh":
+        from app.services.analytics import overview_metrics
+        return overview_metrics(db, org_id)
+    raise Conflict("Use the dedicated import, approval or webhook endpoint")
 
 
 def _execute_in_session(execution_id: uuid.UUID) -> None:
     db = SessionLocal()
     try:
-        ex = db.get(AutomationExecution, execution_id)
-        if not ex:
+        ex = db.scalar(select(AutomationExecution).where(AutomationExecution.id == execution_id).with_for_update())
+        if not ex or ex.status != "queued":
             return
         ex.status = "running"
         ex.started_at = utcnow()
@@ -111,8 +116,10 @@ def _execute_in_session(execution_id: uuid.UUID) -> None:
                 wf = db.get(AutomationWorkflow, ex.workflow_id) if ex.workflow_id else None
                 path = (wf.n8n_webhook_path if wf and wf.n8n_webhook_path else ex.workflow_key)
                 out = n8n_client.trigger(path, {"execution_id": str(ex.id), "workflow_key": ex.workflow_key, "input": ex.input})
+                if not isinstance(out, dict) or (not out.get("async") and out.get("status") not in ("partial", "enriched", "succeeded")):
+                    raise RuntimeError("No confirmed workflow result")
                 ex.output = out
-                ex.status = "waiting_callback" if out.get("async") else "succeeded"
+                ex.status = "awaiting_event" if out.get("async") else "succeeded"
             else:
                 if (ex.input or {}).get("simulate_failure"):
                     raise RuntimeError("Simulated workflow failure requested for retry demonstration")
@@ -124,9 +131,10 @@ def _execute_in_session(execution_id: uuid.UUID) -> None:
                 s = ex.started_at if ex.started_at.tzinfo else ex.started_at.replace(tzinfo=None)
                 f = ex.finished_at if ex.finished_at.tzinfo else ex.finished_at.replace(tzinfo=None)
                 ex.duration_ms = max(1, int((f.replace(tzinfo=None) - s.replace(tzinfo=None)).total_seconds() * 1000))
-        except (ProviderError, Exception) as exc:
+        except Exception as exc:
+            db.rollback()
             ex.status = "failed"
-            ex.error = str(exc)[:1000]
+            ex.error = type(exc).__name__
             ex.finished_at = utcnow()
         db.commit()
     finally:
@@ -145,6 +153,8 @@ def trigger_workflow(
     parent_execution_id: uuid.UUID | None = None,
     attempt: int = 1,
 ) -> AutomationExecution:
+    from app.models import Organization
+    db.scalar(select(Organization.id).where(Organization.id == org_id).with_for_update())
     ensure_default_workflows(db, org_id)
     wf = db.execute(
         select(AutomationWorkflow).where(AutomationWorkflow.organization_id == org_id, AutomationWorkflow.key == workflow_key)
@@ -152,11 +162,19 @@ def trigger_workflow(
     if not wf:
         raise NotFound(f"Unknown workflow '{workflow_key}'")
 
+    if not wf.is_enabled or workflow_key == "approved_campaign_execution":
+        raise Conflict("Use the approved draft action for sending. Disabled workflows cannot run.")
+    if wf.executor == "n8n" and not (payload or {}).get("prospect_id"):
+        raise Conflict("Select one prospect for the n8n enrichment workflow")
+    if wf.executor == "internal" and workflow_key in ("reply_tracking", "prospect_ingestion"):
+        raise Conflict("Use CSV import or signed event callbacks")
     if idempotency_key:
         dup = db.execute(
             select(AutomationExecution).where(AutomationExecution.organization_id == org_id, AutomationExecution.idempotency_key == idempotency_key)
         ).scalar_one_or_none()
         if dup:
+            if dup.workflow_key != workflow_key or dup.input != (payload or {}):
+                raise Conflict("Idempotency key already used for different input")
             return dup
 
     executor = "n8n" if (wf.executor == "n8n" and n8n_client.configured) else "internal"
@@ -179,7 +197,7 @@ def trigger_workflow(
                  entity_type="automation_execution", entity_id=ex.id, actor_id=actor_id)
     db.commit()
 
-    if settings.jobs_eager or settings.environment == "test":
+    if settings.jobs_eager or settings.environment in ("test", "production"):
         _execute_in_session(ex.id)
         db.refresh(ex)
     else:
@@ -195,8 +213,11 @@ def retry_execution(db: Session, org_id: uuid.UUID, execution_id: uuid.UUID, *, 
         raise NotFound("Execution not found")
     if ex.status not in ("failed",):
         raise Conflict("Only failed executions can be retried")
+    wf = db.get(AutomationWorkflow, ex.workflow_id) if ex.workflow_id else None
+    if wf and ex.attempt > wf.max_retries:
+        raise Conflict("Retry limit reached")
     clean_input = {k: v for k, v in (ex.input or {}).items() if k != "simulate_failure"}
     return trigger_workflow(
         db, org_id, ex.workflow_key, payload=clean_input, trigger_source="retry",
-        actor_id=actor_id, parent_execution_id=ex.id, attempt=ex.attempt + 1,
+        actor_id=actor_id, parent_execution_id=ex.id, attempt=ex.attempt + 1, idempotency_key=f"retry:{ex.id}",
     )

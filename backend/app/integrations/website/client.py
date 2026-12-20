@@ -47,7 +47,7 @@ class WebsiteReader:
         self.mode = "live" if settings.website_fetch_enabled else "disabled"
 
     def fetch_pages(self, domain: str, max_pages: int = 5) -> list[Page]:
-        demo = dataset.find_by_domain(domain)
+        demo = dataset.find_by_domain(domain) if settings.sandbox else None
         if demo or domain.endswith(".example"):
             if not demo:
                 return []
@@ -61,7 +61,7 @@ class WebsiteReader:
         base = f"https://{host}"
         rp = robotparser.RobotFileParser()
         pages: list[Page] = []
-        with httpx.Client(timeout=settings.website_fetch_timeout_s, follow_redirects=True,
+        with httpx.Client(timeout=settings.website_fetch_timeout_s, follow_redirects=False,
                           headers={"User-Agent": settings.website_user_agent}) as client:
             try:
                 r = client.get(urljoin(base, "/robots.txt"))

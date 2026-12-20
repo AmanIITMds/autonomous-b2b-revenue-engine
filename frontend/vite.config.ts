@@ -4,6 +4,12 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: {
+    rollupOptions: { output: { manualChunks(id: string) {
+      if (id.includes('/node_modules/react-dom/') || id.includes('/node_modules/react/')) return 'react'
+      if (id.includes('/node_modules/recharts/')) return 'charts'
+    } } }
+  },
   server: {
     port: 5173,
     proxy: {

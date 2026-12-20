@@ -51,7 +51,7 @@ def verify_signature(body: bytes, signature: str | None, secret: str | None) -> 
         return False
     expected = sign_payload(body, secret)
     sig = signature.removeprefix("sha256=")
-    return hmac.compare_digest(expected, sig)
+    return sig.isascii() and hmac.compare_digest(expected, sig)
 
 
 def unsubscribe_token(org_id: uuid.UUID, email: str) -> str:

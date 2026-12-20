@@ -45,6 +45,8 @@ def list_integrations(ctx: Ctx = Depends(get_ctx)):
         else:
             mode = "live" if configured else "mock"
             status = (row.status if row and configured else ("mock" if not configured else "configured"))
+            if not settings.sandbox and not configured:
+                mode = status = "disabled"
         items.append({
             "provider": key,
             "name": name,

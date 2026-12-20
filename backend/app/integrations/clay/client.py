@@ -32,7 +32,7 @@ class ClayLive:
             r.raise_for_status()
             return {"status": "submitted", "http_status": r.status_code}
 
-        return with_retries("clay", _do)[0]
+        return with_retries("clay", _do, attempts=1)[0]
 
     def test_connection(self) -> ConnectionTestResult:
         res = self._post({"type": "connection_test", "source": "revenue-engine"})

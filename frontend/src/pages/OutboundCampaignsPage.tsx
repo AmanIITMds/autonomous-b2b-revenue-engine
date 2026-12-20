@@ -70,7 +70,7 @@ export function OutboundCampaignsPage() {
     mutationFn: (id: string) => apiFetch(`/outbound/${id}/send`, { method: 'POST' }),
     onSuccess: (res) => {
       setErr(null);
-      setBanner(`Draft sent (${res.provider_message_id}).`);
+      setBanner(res.status === 'queued' ? 'Uploaded to Smartlead. Awaiting send confirmation.' : 'Simulated send recorded. No email was delivered.');
       qc.invalidateQueries({ queryKey: ['drafts'] });
     },
     onError: (e: any) => setErr(e.message),
@@ -116,7 +116,7 @@ export function OutboundCampaignsPage() {
               subtitle="Drafts cannot be sent until explicitly approved; editing resets approval"
               action={
                 <div className="flex gap-1 text-xs">
-                  {['pending_approval', 'approved', 'sent', 'rejected', ''].map((st) => (
+                  {['pending_approval', 'approved', 'queued', 'sent', 'rejected', ''].map((st) => (
                     <button
                       key={st || 'all'}
                       onClick={() => setStatusTab(st)}
@@ -149,7 +149,7 @@ export function OutboundCampaignsPage() {
                     <div className="font-medium text-slate-800">Subject: {d.subject}</div>
                     <pre className="whitespace-pre-wrap font-sans text-slate-600 bg-slate-50 p-3 rounded border border-slate-200">{d.body}</pre>
                     <div className="flex items-center gap-2 pt-1">
-                      {d.status !== 'sent' && (
+                      {!['sent', 'queued', 'submitting', 'uncertain'].includes(d.status) && (
                         <Button size="sm" variant="secondary" onClick={() => { setEditing(d); setEditSubject(d.subject || ''); setEditBody(d.body); }}>
                           Edit
                         </Button>
