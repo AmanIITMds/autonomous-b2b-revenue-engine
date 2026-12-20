@@ -142,7 +142,7 @@ class SuppressionCreate(BaseModel):
 class WorkflowTriggerRequest(BaseModel):
     workflow_key: str
     payload: dict[str, Any] = Field(default_factory=dict)
-    idempotency_key: str | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=150)
 
 
 class ExperimentCreate(BaseModel):

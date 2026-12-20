@@ -1,10 +1,16 @@
-import React, { useState } from 'react';
+import { apiFetch } from '../lib/api';
+import React, { useEffect, useState } from 'react';
 import { Building2, Sparkles } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { Button, Card, ErrorBanner } from '../components/ui';
 
 export function LoginPage() {
   const { login, register, demoLogin } = useAuth();
+  const [sandbox, setSandbox] = useState(false);
+  useEffect(() => {
+    apiFetch('/access').then(data => setSandbox(data.sandbox === true))
+      .catch(() => setErr('Cannot connect to the server. Refresh to retry.'));
+  }, []);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -48,12 +54,12 @@ export function LoginPage() {
             <span>Autonomous B2B Revenue Engine</span>
           </div>
           <p className="text-slate-400 text-xs mt-1.5">
-            From Prospect Discovery to Revenue Intelligence — Autonomously.
+            Research accounts, prioritize leads and review outreach.
           </p>
         </div>
 
         <Card className="p-6">
-          <div className="mb-5 p-3.5 rounded-md bg-indigo-50 border border-indigo-200">
+          {sandbox && <div className="mb-5 p-3.5 rounded-md bg-indigo-50 border border-indigo-200">
             <div className="text-xs font-semibold text-indigo-950 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
               Instant Demo Workspace (No API Keys Required)
@@ -64,7 +70,7 @@ export function LoginPage() {
             <Button onClick={onDemo} disabled={busy} className="w-full mt-3">
               Launch Demo Workspace
             </Button>
-          </div>
+          </div>}
 
           <div className="flex border-b border-slate-200 mb-4 text-xs font-medium">
             <button
@@ -74,13 +80,13 @@ export function LoginPage() {
             >
               Sign In
             </button>
-            <button
+            {sandbox && <button
               type="button"
               onClick={() => setMode('register')}
               className={`pb-2 px-3 border-b-2 cursor-pointer ${mode === 'register' ? 'border-slate-900 text-slate-900' : 'border-transparent text-slate-500'}`}
             >
               Create Organization
-            </button>
+            </button>}
           </div>
 
           <ErrorBanner message={err} />

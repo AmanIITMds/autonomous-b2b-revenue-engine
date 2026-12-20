@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import uuid
+from hashlib import sha256
+from pydantic import BaseModel, Field, HttpUrl
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 
 from app.core.deps import Ctx, get_ctx, writer
-from app.core.errors import NotFound
+from app.core.errors import AppError, Conflict, NotFound
 from app.models import AccountResearch, BuyingSignal, Company, Contact, SourceDocument
 from app.schemas import SignalReviewRequest
 from app.services.research import run_account_research
@@ -134,3 +136,32 @@ def review_signal(signal_id: uuid.UUID, body: SignalReviewRequest, ctx: Ctx = De
     sig.reviewed_by = ctx.user.id
     ctx.db.commit()
     return _ser_signal(sig)
+
+
+
+
+class ResearchSource(BaseModel):
+    url: HttpUrl
+    content: str = Field(min_length=40, max_length=20000)
+
+
+@router.post("/research/{company_id}/sources", status_code=201)
+def attach_source(company_id: uuid.UUID, body: ResearchSource, ctx: Ctx = Depends(writer)):
+    """Record user-provided evidence without dereferencing remote URLs."""
+    company = ctx.db.scalar(select(Company).where(Company.organization_id == ctx.org_id,
+                                                Company.id == company_id).with_for_update())
+    if not company:
+        raise NotFound("Company not found")
+    url = str(body.url)
+    if (body.url.scheme != "https" or body.url.username or body.url.password
+            or len(url) > 800 or len(body.content.strip()) < 40):
+        raise AppError("Provide a public HTTPS URL and at least 40 characters of source text")
+    if ctx.db.scalar(select(SourceDocument.id).where(SourceDocument.company_id == company.id,
+                                                      SourceDocument.url == url)):
+        raise Conflict("This URL is already recorded")
+    doc = SourceDocument(organization_id=ctx.org_id, company_id=company.id, url=url,
+                         title=body.url.host, content=body.content, is_demo=ctx.org.is_demo,
+                         content_hash=sha256(body.content.encode()).hexdigest())
+    ctx.db.add(doc)
+    ctx.db.commit()
+    return {"id": str(doc.id)}

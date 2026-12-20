@@ -11,6 +11,7 @@ vi.mock('../lib/api', async () => {
   return {
     ...actual,
     apiFetch: vi.fn(async (path: string) => {
+      if (path === '/access') return { sandbox: true };
       if (path === '/integrations') {
         return {
           items: [
@@ -32,7 +33,7 @@ vi.mock('../lib/api', async () => {
 });
 
 describe('Revenue Engine Frontend', () => {
-  it('renders login and demo workspace launch button', () => {
+  it('renders login and demo workspace launch button', async () => {
     const qc = new QueryClient();
     render(
       <QueryClientProvider client={qc}>
@@ -42,7 +43,7 @@ describe('Revenue Engine Frontend', () => {
       </QueryClientProvider>,
     );
     expect(screen.getByText('Autonomous B2B Revenue Engine')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Launch Demo Workspace/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Launch Demo Workspace/i })).toBeInTheDocument();
   });
 
   it('renders integration cards without exposing secrets', async () => {

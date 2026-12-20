@@ -46,6 +46,8 @@ class N8nClient:
             raise ProviderError("n8n", "not_configured", "N8N_BASE_URL not set")
         body = json.dumps(payload, default=str).encode()
         headers = {"Content-Type": "application/json"}
+        if settings.n8n_trigger_token:
+            headers["X-Workflow-Token"] = settings.n8n_trigger_token
         if settings.n8n_webhook_secret:
             headers[SIGNATURE_HEADER] = "sha256=" + sign_payload(body, settings.n8n_webhook_secret)
         url = f"{settings.n8n_base_url.rstrip('/')}/webhook/{webhook_path.lstrip('/')}"
@@ -58,7 +60,7 @@ class N8nClient:
             except ValueError:
                 return {"status_code": r.status_code}
 
-        return with_retries("n8n", _do)[0]
+        return with_retries("n8n", _do, attempts=1)[0]
 
 
 n8n_client = N8nClient()

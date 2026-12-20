@@ -32,7 +32,7 @@ class AutomationExecution(UUIDPk, OrgScoped, Base):
     )
     workflow_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("automation_workflows.id", ondelete="SET NULL"), index=True)
     workflow_key: Mapped[str] = mapped_column(String(60))
-    status: Mapped[str] = mapped_column(String(15), default="queued")  # queued|running|succeeded|failed|waiting_callback
+    status: Mapped[str] = mapped_column(String(15), default="queued")  # queued|running|succeeded|failed|awaiting_event
     executor: Mapped[str] = mapped_column(String(20), default="internal")
     trigger_source: Mapped[str] = mapped_column(String(20), default="manual")  # manual|api|schedule|webhook|retry|seed
     idempotency_key: Mapped[str | None] = mapped_column(String(150))

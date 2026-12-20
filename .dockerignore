@@ -1,0 +1,16 @@
+**/.env*
+**/*.db*
+**/*.log
+**/*.pem
+**/*.key
+**/*.sqlite*
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/*.tsbuildinfo
+**/dist
+**/web
+**/test-results
+.git
+docs
+n8n

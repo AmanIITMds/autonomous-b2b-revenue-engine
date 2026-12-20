@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from urllib.parse import urlencode
 from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel
@@ -39,7 +40,7 @@ def _is_suppressed(db: Session, org_id: uuid.UUID, email: str | None) -> str | N
             SuppressionEntry.organization_id == org_id,
             SuppressionEntry.value.in_([e, f"@{dom}"]),
         )
-    ).scalar_one_or_none()
+    ).scalars().first()
     if hit:
         return f"Suppressed ({hit.reason}): {hit.value}"
     return None
@@ -108,7 +109,9 @@ def generate_draft(
     prospect = db.execute(select(Prospect).where(Prospect.id == prospect_id, Prospect.organization_id == org.id)).scalar_one_or_none()
     if not prospect:
         raise NotFound("Prospect not found")
-    campaign = db.get(Campaign, campaign_id) if campaign_id else None
+    campaign = db.scalar(select(Campaign).where(Campaign.id == campaign_id, Campaign.organization_id == org.id)) if campaign_id else None
+    if campaign_id and not campaign:
+        raise NotFound("Campaign not found")
 
     signals = []
     if prospect.company_id:
@@ -140,7 +143,7 @@ def generate_draft(
             raw = gemini.generate_json(prompt, GeneratedEmail, system="You are a senior B2B SDR. Never fabricate facts or relationships.")
             gen = GeneratedEmail.model_validate(raw)
             generator = "gemini"
-        except ProviderError:
+        except (ProviderError, ValueError):
             gen, ev_list = _compose_template(org, prospect, signals, step_type, campaign)
     else:
         gen, ev_list = _compose_template(org, prospect, signals, step_type, campaign)
@@ -174,10 +177,11 @@ def generate_draft(
 
 
 def update_draft(db: Session, org_id: uuid.UUID, draft_id: uuid.UUID, *, subject: str | None, body: str | None) -> EmailDraft:
-    draft = db.execute(select(EmailDraft).where(EmailDraft.id == draft_id, EmailDraft.organization_id == org_id)).scalar_one_or_none()
+    db.scalar(select(Organization.id).where(Organization.id == org_id).with_for_update())
+    draft = db.execute(select(EmailDraft).with_for_update().where(EmailDraft.id == draft_id, EmailDraft.organization_id == org_id)).scalar_one_or_none()
     if not draft:
         raise NotFound("Email draft not found")
-    if draft.status == "sent":
+    if draft.status in {"sent", "submitting", "queued", "uncertain"}:
         raise Conflict("Sent drafts cannot be edited")
     if subject is not None:
         draft.subject = subject
@@ -185,7 +189,7 @@ def update_draft(db: Session, org_id: uuid.UUID, draft_id: uuid.UUID, *, subject
         draft.body = body
     draft.version += 1
     # Editing resets approval so a human re-approves the exact edited text
-    if draft.status == "approved":
+    if draft.status in ("approved", "rejected", "blocked"):
         draft.status = "pending_approval"
     draft.version_history = list(draft.version_history or []) + [
         {"version": draft.version, "subject": draft.subject, "body": draft.body, "at": utcnow().isoformat()}
@@ -195,11 +199,14 @@ def update_draft(db: Session, org_id: uuid.UUID, draft_id: uuid.UUID, *, subject
 
 def review_draft(db: Session, org_id: uuid.UUID, draft_id: uuid.UUID, *, decision: str, reviewer_id: uuid.UUID,
                  notes: str | None = None) -> EmailDraft:
-    draft = db.execute(select(EmailDraft).where(EmailDraft.id == draft_id, EmailDraft.organization_id == org_id)).scalar_one_or_none()
+    db.scalar(select(Organization.id).where(Organization.id == org_id).with_for_update())
+    draft = db.execute(select(EmailDraft).with_for_update().where(EmailDraft.id == draft_id, EmailDraft.organization_id == org_id)).scalar_one_or_none()
     if not draft:
         raise NotFound("Email draft not found")
-    if draft.status == "sent":
+    if draft.status in {"sent", "submitting", "queued", "uncertain"}:
         raise Conflict("Draft was already sent")
+    if decision == "approved" and (not draft.body.strip() or not (draft.subject or "").strip()):
+        raise ComplianceBlocked("Provide a subject and body before approval")
     draft.status = "approved" if decision == "approved" else "rejected"
     db.add(EmailApproval(
         organization_id=org_id, draft_id=draft.id, decision=decision,
@@ -217,7 +224,9 @@ def review_draft(db: Session, org_id: uuid.UUID, draft_id: uuid.UUID, *, decisio
 
 
 def send_approved_draft(db: Session, org: Organization, draft_id: uuid.UUID, *, actor_id: uuid.UUID | None = None) -> EmailDraft:
-    draft = db.execute(select(EmailDraft).where(EmailDraft.id == draft_id, EmailDraft.organization_id == org.id)).scalar_one_or_none()
+    # Serialize quota reservations within a workspace, including concurrent API workers.
+    db.scalar(select(Organization.id).where(Organization.id == org.id).with_for_update())
+    draft = db.execute(select(EmailDraft).with_for_update().where(EmailDraft.id == draft_id, EmailDraft.organization_id == org.id)).scalar_one_or_none()
     if not draft:
         raise NotFound("Email draft not found")
     if draft.status != "approved":
@@ -232,9 +241,22 @@ def send_approved_draft(db: Session, org: Organization, draft_id: uuid.UUID, *, 
         raise ComplianceBlocked("Draft was edited after approval; re-approval is required")
 
     prospect = db.get(Prospect, draft.prospect_id)
-    if not prospect:
+    if not prospect or prospect.organization_id != org.id:
         raise NotFound("Prospect not found")
     contact = prospect.contact
+    if not contact or contact.organization_id != org.id or not contact.email:
+        raise ComplianceBlocked("A valid recipient is required")
+    campaign = db.get(Campaign, draft.campaign_id) if draft.campaign_id else None
+    if draft.campaign_id and (not campaign or campaign.organization_id != org.id or campaign.status != "active"):
+        raise ComplianceBlocked("An active workspace campaign is required")
+    sl = get_smartlead()
+    if draft.step_type == "linkedin":
+        raise ComplianceBlocked("LinkedIn drafts are for manual review only")
+    if not settings.sandbox or sl.mode == "live":
+        if settings.environment != "production" or not settings.enable_live_outbound or sl.mode != "live":
+            raise ComplianceBlocked("Live outbound is disabled")
+        if org.is_demo or draft.is_demo or contact.email.endswith(".example") or contact.email_status != "valid":
+            raise ComplianceBlocked("Live delivery requires a non-demo recipient passing email quality checks")
     if contact.unsubscribed:
         draft.status = "blocked"
         draft.send_error = "Contact has unsubscribed"
@@ -252,39 +274,58 @@ def send_approved_draft(db: Session, org: Organization, draft_id: uuid.UUID, *, 
     sent_24h = db.execute(
         select(func.count(OutboundEvent.id)).where(
             OutboundEvent.organization_id == org.id,
-            OutboundEvent.event_type == "sent",
+            OutboundEvent.event_type.in_(["sent", "reserved"]),
             OutboundEvent.occurred_at >= since,
         )
     ).scalar() or 0
     if sent_24h >= limit:
         raise ComplianceBlocked(f"Daily outbound send limit ({limit}) reached")
 
+    if campaign and campaign.daily_send_limit is not None:
+        count = db.scalar(select(func.count(OutboundEvent.id)).where(
+            OutboundEvent.organization_id == org.id, OutboundEvent.campaign_id == campaign.id,
+            OutboundEvent.event_type.in_(["sent", "reserved"]), OutboundEvent.occurred_at >= since))
+        if count >= campaign.daily_send_limit:
+            raise ComplianceBlocked("Campaign limit reached")
+
     # Append compliance footer with unsubscribe token
     unsub_tok = unsubscribe_token(org.id, contact.email)
-    unsub_url = f"{settings.public_base_url}{settings.api_prefix}/outbound/unsubscribe?org_id={org.id}&email={contact.email}&token={unsub_tok}"
+    query = urlencode({"org_id": org.id, "email": contact.email, "token": unsub_tok})
+    unsub_url = f"{settings.public_base_url.rstrip('/')}{settings.api_prefix}/outbound/unsubscribe?{query}"
     footer = f"\n\n---\n{settings.company_postal_address}\nUnsubscribe: {unsub_url}"
     full_body = draft.body + footer
 
-    sl = get_smartlead()
-    campaign = db.get(Campaign, draft.campaign_id) if draft.campaign_id else None
-    ext_cid = campaign.external_campaign_id if campaign and campaign.external_campaign_id else sl.create_campaign(
-        campaign.name if campaign else "Ad-hoc Outbound"
-    )
-    if campaign and not campaign.external_campaign_id:
-        campaign.external_campaign_id = ext_cid
-
+    if sl.mode == "live":
+        # Persist before any external write. Never auto-retry an ambiguous provider outcome.
+        draft.status = "submitting"
+        db.add(OutboundEvent(organization_id=org.id, campaign_id=draft.campaign_id,
+            prospect_id=prospect.id, draft_id=draft.id, event_type="reserved",
+            provider="smartlead", provider_event_id=f"reservation-{draft.id}"))
+        db.commit()
     try:
+        ext_cid = campaign.external_campaign_id if campaign else None
+        if not ext_cid:
+            ext_cid = sl.create_campaign(campaign.name if campaign else "Ad-hoc Outbound")
+            if campaign:
+                campaign.external_campaign_id = ext_cid
         msg_id = sl.add_lead(ext_cid, {
             "email": contact.email,
             "first_name": contact.first_name or contact.full_name,
             "last_name": contact.last_name or "",
             "company_name": prospect.company.name if prospect.company else "",
-            "custom_fields": {"custom_subject": draft.subject or "", "custom_body": full_body},
+            "custom_fields": {"custom_subject": draft.subject or "", "custom_body": full_body,
+                              "draft_id": str(draft.id), "organization_id": str(org.id)},
         })
-    except ProviderError as exc:
-        draft.status = "failed"
-        draft.send_error = exc.message
+    except ProviderError:
+        draft.status = "uncertain"
+        draft.send_error = "Check provider before retrying"
+        db.commit()
         raise
+
+    if sl.mode == "live":
+        draft.status = "queued"
+        draft.provider_message_id = msg_id
+        return draft
 
     draft.status = "sent"
     draft.provider_message_id = msg_id
@@ -301,7 +342,7 @@ def send_approved_draft(db: Session, org: Organization, draft_id: uuid.UUID, *, 
         draft_id=draft.id,
         event_type="sent",
         provider=sl.provider_label,
-        provider_event_id=msg_id,
+        provider_event_id=f"simulation-{draft.id}",
         is_simulated=(sl.mode == "mock"),
         details={"subject": draft.subject, "simulated": sl.mode == "mock"},
     ))

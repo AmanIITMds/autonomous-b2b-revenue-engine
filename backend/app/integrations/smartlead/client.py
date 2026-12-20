@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 
 from app.core.config import settings
-from app.integrations.base import ConnectionTestResult, HttpProvider
+from app.integrations.base import ConnectionTestResult, HttpProvider, ProviderError
 
 
 class SmartleadLive(HttpProvider):
@@ -30,7 +30,9 @@ class SmartleadLive(HttpProvider):
 
     def create_campaign(self, name: str) -> str:
         data = self.request("POST", "/campaigns/create", json={"name": name})
-        return str(data.get("id"))
+        if not isinstance(data, dict) or not data.get("id"):
+            raise ProviderError("smartlead", "invalid_response", "Campaign ID missing")
+        return str(data["id"])
 
     def add_lead(self, campaign_id: str, lead: dict) -> str:
         body = {
@@ -39,7 +41,9 @@ class SmartleadLive(HttpProvider):
                          "ignore_duplicate_leads_in_other_campaign": False},
         }
         data = self.request("POST", f"/campaigns/{campaign_id}/leads", json=body)
-        return f"smartlead-{campaign_id}-{lead['email']}-{data.get('upload_count', 0)}"
+        if not isinstance(data, dict) or data.get("upload_count") != 1:
+            raise ProviderError("smartlead", "invalid_response", "Upload unconfirmed")
+        return f"upload-{lead['custom_fields']['draft_id']}"
 
     def campaign_analytics(self, campaign_id: str) -> dict:
         return self.request("GET", f"/campaigns/{campaign_id}/analytics")

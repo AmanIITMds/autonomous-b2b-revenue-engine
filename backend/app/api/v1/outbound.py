@@ -9,11 +9,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.deps import Ctx, get_ctx, writer
+from app.core.deps import Ctx, get_ctx, writer, admin
 from app.core.errors import Conflict
 from app.core.security import unsubscribe_token
 from app.integrations.smartlead.client import get_smartlead
-from app.models import Campaign, Contact, EmailDraft, OutboundEvent, Prospect, SuppressionEntry
+from app.models import ICPProfile, Campaign, Contact, EmailDraft, OutboundEvent, Prospect, SuppressionEntry
 from app.schemas import (
     CampaignCreate, DraftDecisionRequest, DraftUpdateRequest, OutboundGenerateRequest, SuppressionCreate,
 )
@@ -69,6 +69,10 @@ def list_campaigns(ctx: Ctx = Depends(get_ctx)):
 
 @router.post("/campaigns", status_code=201)
 def create_campaign(body: CampaignCreate, ctx: Ctx = Depends(writer)):
+    if body.icp_profile_id and not ctx.db.scalar(select(ICPProfile.id).where(
+        ICPProfile.organization_id == ctx.org_id, ICPProfile.id == body.icp_profile_id
+    )):
+        raise Conflict("Unknown ICP profile")
     dup = ctx.db.execute(select(Campaign).where(Campaign.organization_id == ctx.org_id, Campaign.name == body.name)).scalar_one_or_none()
     if dup:
         raise Conflict(f"Campaign '{body.name}' already exists")
@@ -116,7 +120,7 @@ def edit_draft(draft_id: uuid.UUID, body: DraftUpdateRequest, ctx: Ctx = Depends
 
 
 @router.post("/{draft_id}/approve")
-def approve_draft(draft_id: uuid.UUID, body: DraftDecisionRequest | None = None, ctx: Ctx = Depends(writer)):
+def approve_draft(draft_id: uuid.UUID, body: DraftDecisionRequest | None = None, ctx: Ctx = Depends(admin)):
     draft = O.review_draft(ctx.db, ctx.org_id, draft_id, decision="approved", reviewer_id=ctx.user.id, notes=body.notes if body else None)
     ctx.db.commit()
     ctx.db.refresh(draft)
@@ -124,7 +128,7 @@ def approve_draft(draft_id: uuid.UUID, body: DraftDecisionRequest | None = None,
 
 
 @router.post("/{draft_id}/reject")
-def reject_draft(draft_id: uuid.UUID, body: DraftDecisionRequest | None = None, ctx: Ctx = Depends(writer)):
+def reject_draft(draft_id: uuid.UUID, body: DraftDecisionRequest | None = None, ctx: Ctx = Depends(admin)):
     draft = O.review_draft(ctx.db, ctx.org_id, draft_id, decision="rejected", reviewer_id=ctx.user.id, notes=body.notes if body else None)
     ctx.db.commit()
     ctx.db.refresh(draft)
@@ -132,7 +136,7 @@ def reject_draft(draft_id: uuid.UUID, body: DraftDecisionRequest | None = None, 
 
 
 @router.post("/{draft_id}/send")
-def send_draft(draft_id: uuid.UUID, ctx: Ctx = Depends(writer)):
+def send_draft(draft_id: uuid.UUID, ctx: Ctx = Depends(admin)):
     draft = O.send_approved_draft(ctx.db, ctx.org, draft_id, actor_id=ctx.user.id)
     ctx.db.commit()
     ctx.db.refresh(draft)
@@ -179,7 +183,7 @@ def list_outbound_events(ctx: Ctx = Depends(get_ctx)):
 @router.get("/unsubscribe", response_class=PlainTextResponse)
 def unsubscribe(org_id: uuid.UUID = Query(...), email: str = Query(...), token: str = Query(...), db: Session = Depends(get_db)):
     expected = unsubscribe_token(org_id, email)
-    if not hmac.compare_digest(expected, token):
+    if not token.isascii() or not hmac.compare_digest(expected, token):
         return PlainTextResponse("Invalid unsubscribe link.", status_code=400)
     em = email.lower()
     for c in db.execute(select(Contact).where(Contact.organization_id == org_id, Contact.email == em)).scalars():

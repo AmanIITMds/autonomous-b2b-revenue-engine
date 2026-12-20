@@ -17,8 +17,8 @@ flowchart LR
     INT --> N8N["n8n Workflows"]
 ```
 
-## Key Architectural Guarantees
-1. **Organization-Level Isolation:** Every tenant-owned table includes `organization_id` and every query filters by the authenticated JWT's `org` claim.
+## Design boundaries
+1. **Organization-Level Isolation:** Requests check membership. Some records inherit scope through parent relationships. Deploy a separate database and provider configuration for each organization.
 2. **Evidence-First AI:** Buying-intent signals extracted by Gemini or the rule-based engine are validated against stored `source_documents` before persistence.
 3. **Human Approval Gate:** Outbound messages require an `EmailApproval` matching the current `EmailDraft.version` before dispatch.
 4. **Adapter Parity:** Live and mock providers implement identical methods so demo mode exercises the real business logic.

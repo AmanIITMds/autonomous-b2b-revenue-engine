@@ -16,6 +16,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.errors import NotFound
 from app.integrations.apollo.client import get_apollo
 from app.integrations.base import ProviderError
@@ -142,7 +143,7 @@ def run_enrichment(
     domain = company.domain if company else None
 
     # Step 2: Apollo
-    if domain and (_missing_company() or force_refresh or (contact and not contact.linkedin_url)):
+    if domain and (settings.sandbox or settings.apollo_api_key) and (_missing_company() or force_refresh or (contact and not contact.linkedin_url)):
         apollo = get_apollo()
         t0 = time.monotonic()
         step: dict = {"provider": "apollo", "mode": apollo.mode, "fields": [], "cost_usd": 0.0, "attempts": 1}
@@ -169,7 +170,7 @@ def run_enrichment(
         steps.append(step)
 
     # Step 3: Clay
-    if domain and (_missing_company() or force_refresh):
+    if domain and (settings.sandbox or settings.clay_webhook_url) and (_missing_company() or force_refresh):
         clay = get_clay()
         t0 = time.monotonic()
         step = {"provider": "clay", "mode": clay.mode, "fields": [], "cost_usd": 0.0, "attempts": 1}
@@ -194,7 +195,7 @@ def run_enrichment(
         steps.append(step)
 
     # Step 4: Permitted public website
-    if domain and (_missing_company() or force_refresh):
+    if domain and (settings.sandbox or settings.website_fetch_enabled) and (_missing_company() or force_refresh):
         reader = get_website_reader()
         t0 = time.monotonic()
         step = {"provider": "website", "mode": reader.mode, "fields": [], "cost_usd": 0.0, "attempts": 1}

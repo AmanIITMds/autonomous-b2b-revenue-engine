@@ -5,6 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.integrations.base import ProviderError
 from app.core.logging import get_logger, request_id_ctx
 
 logger = get_logger("errors")
@@ -70,7 +71,11 @@ def register_error_handlers(app: FastAPI) -> None:
         errs = [{"loc": list(e.get("loc", [])), "msg": e.get("msg"), "type": e.get("type")} for e in exc.errors()]
         return JSONResponse(status_code=422, content=_body("validation_error", "Request validation failed", errs))
 
+    @app.exception_handler(ProviderError)
+    async def _provider(_: Request, exc: ProviderError):
+        return JSONResponse(status_code=502, content=_body("provider_error", "External service request failed", {"provider": exc.provider, "kind": exc.kind}))
+
     @app.exception_handler(Exception)
     async def _unhandled(_: Request, exc: Exception):
-        logger.exception("unhandled_error")
+        logger.error("unhandled_error %s", type(exc).__name__)
         return JSONResponse(status_code=500, content=_body("internal_error", "An unexpected error occurred"))

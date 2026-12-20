@@ -3,32 +3,41 @@ import { useQuery } from '@tanstack/react-query';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Download } from 'lucide-react';
 import { apiFetch, fmtCurrency, fmtPct, getToken } from '../lib/api';
-import { Badge, Button, Card, CardHeader, LoadingState, PageHeader, StatCard } from '../components/ui';
+import { Badge, Button, Card, CardHeader, ErrorBanner, LoadingState, PageHeader, StatCard } from '../components/ui';
 
 export function RevenueIntelligencePage() {
   const overview = useQuery({ queryKey: ['overview-rev'], queryFn: () => apiFetch('/analytics/overview') });
   const funnel = useQuery({ queryKey: ['funnel-rev'], queryFn: () => apiFetch('/analytics/funnel') });
   const rev = useQuery({ queryKey: ['revenue'], queryFn: () => apiFetch('/analytics/revenue') });
 
+  const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const downloadFile = async (endpoint: string, filename: string) => {
-    const resp = await fetch(`/api/v1${endpoint}`, { headers: { Authorization: `Bearer ${getToken()}` } });
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    setDownloadError(null);
+    try {
+      const resp = await fetch(`/api/v1${endpoint}`, { headers: { Authorization: `Bearer ${getToken()}` } });
+      if (!resp.ok) throw new Error();
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setDownloadError('Export failed. Check your connection and sign in again if needed.');
+    }
   };
 
   if (overview.isLoading || rev.isLoading) return <LoadingState label="Loading revenue intelligence..." />;
 
+  if (!overview.data || !rev.data || funnel.error) return <ErrorBanner message="Unable to load revenue data. Refresh to retry." />;
   const ov = overview.data;
   const r = rev.data;
   const stages = funnel.data?.stages || [];
 
   return (
     <div>
+      <ErrorBanner message={downloadError} />
       <PageHeader
         title="Revenue Intelligence"
         subtitle={r.attribution_rule}

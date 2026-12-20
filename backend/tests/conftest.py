@@ -4,6 +4,12 @@ import os
 import sys
 from pathlib import Path
 
+# Tests must never load developer provider keys, Redis or remote database settings.
+os.environ["DATABASE_URL"] = "sqlite://"
+for key in ("REDIS_URL", "GEMINI_API_KEY", "HUBSPOT_ACCESS_TOKEN", "HUBSPOT_CLIENT_ID",
+            "APOLLO_API_KEY", "CLAY_WEBHOOK_URL", "SMARTLEAD_API_KEY", "N8N_BASE_URL",
+            "N8N_WEBHOOK_SECRET", "CLAY_CALLBACK_SECRET", "SMARTLEAD_WEBHOOK_SECRET"):
+    os.environ[key] = ""
 os.environ["ENVIRONMENT"] = "test"
 os.environ["JOBS_EAGER"] = "true"
 os.environ["WEBSITE_FETCH_ENABLED"] = "false"

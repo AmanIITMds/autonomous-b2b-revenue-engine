@@ -12,9 +12,8 @@ ML pipeline:
 """
 from __future__ import annotations
 
-import io
+import json
 import math
-import pickle
 import random
 import uuid
 from datetime import datetime, timezone
@@ -197,7 +196,7 @@ def _engagement_ratio(db: Session, org_id: uuid.UUID, prospect: Prospect) -> tup
     weights = {"opened": 0.15, "clicked": 0.25, "replied": 0.55, "positive_reply": 0.85, "meeting_booked": 1.0}
     for e in events:
         counts[e.event_type] = counts.get(e.event_type, 0) + 1
-        pts = max(pts, weights.get(e.event_type, 0.05))
+        pts = max(pts, weights.get(e.event_type, 0.05 if e.event_type == "sent" else 0.0))
     return round(min(1.0, pts), 4), {"events": len(events), "by_type": counts}
 
 
@@ -229,6 +228,8 @@ def calculate_score(
     if not prospect:
         raise NotFound("Prospect not found")
     icp = db.get(ICPProfile, icp_id) if icp_id else active_icp(db, org_id)
+    if icp_id and (not icp or icp.organization_id != org_id):
+        raise NotFound("Profile not found")
     weights = normalize_weights(icp.scoring_weights if icp else None)
 
     signals = []
@@ -264,9 +265,8 @@ def calculate_score(
     ml_prob = None
     if ml_model and ml_model.artifact:
         try:
-            clf = pickle.loads(ml_model.artifact)
             feats = np.array([_extract_features(icp_r, int_r, gr_r, tech_r, eng_r, prospect.company, signals, prospect, icp)])
-            ml_prob = round(float(clf.predict_proba(feats)[0][1]), 4)
+            ml_prob = round(predict_artifact(ml_model.artifact, feats[0]), 4)
         except Exception:
             ml_prob = None
 
@@ -333,7 +333,8 @@ def train_conversion_model(db: Session, org_id: uuid.UUID, *, use_simulated_if_s
     y_rows: list[int] = []
     source = "historical"
 
-    if len(labeled) >= 30 and len({p.outcome for p in labeled}) == 2:
+    wins = sum(p.outcome == "won" for p in labeled)
+    if len(labeled) >= 30 and min(wins, len(labeled) - wins) >= 4 and not any(p.is_demo for p in labeled):
         for p in labeled:
             sigs = list(db.execute(select(BuyingSignal).where(BuyingSignal.organization_id == org_id, BuyingSignal.company_id == p.company_id, BuyingSignal.is_active.is_(True))).scalars()) if p.company_id else []
             icp_r, _, _ = _icp_fit_ratio(p, icp)
@@ -346,7 +347,7 @@ def train_conversion_model(db: Session, org_id: uuid.UUID, *, use_simulated_if_s
         notes = f"Trained on {len(labeled)} historical won/lost prospects."
     else:
         if not use_simulated_if_sparse:
-            raise ValueError("Insufficient historical won/lost records (need >= 30 with both classes)")
+            raise ValueError("Insufficient historical won/lost records (need >= 30 real outcomes with >= 4 per class)")
         source = "simulated"
         rng = random.Random(42)
         for _ in range(320):
@@ -402,8 +403,7 @@ def train_conversion_model(db: Session, org_id: uuid.UUID, *, use_simulated_if_s
         old.is_active = False
 
     last_ver = db.execute(select(func.max(ScoringModel.version)).where(ScoringModel.organization_id == org_id)).scalar() or 0
-    buf = io.BytesIO()
-    pickle.dump(gb, buf)
+    artifact = export_artifact(gb)
 
     model = ScoringModel(
         organization_id=org_id,
@@ -419,10 +419,41 @@ def train_conversion_model(db: Session, org_id: uuid.UUID, *, use_simulated_if_s
         metrics=g_metrics,
         baseline_metrics=b_metrics,
         calibration=cal_data,
-        is_calibrated=(source == "historical" and g_metrics["brier_score"] < 0.20),
+        is_calibrated=False,
         notes=notes,
-        artifact=buf.getvalue(),
+        artifact=artifact,
     )
     db.add(model)
     db.flush()
     return model
+
+
+def export_artifact(model: GradientBoostingClassifier) -> bytes:
+    """Store only numeric tree data for binary log-loss GBDT with the default prior."""
+    prior = model.init_.class_prior_
+    trees = []
+    for estimator in model.estimators_[:, 0]:
+        tree = estimator.tree_
+        trees.append(list(zip(tree.children_left.tolist(), tree.children_right.tolist(),
+                              tree.feature.tolist(), tree.threshold.tolist(), tree.value[:, 0, 0].tolist())))
+    return json.dumps({"format": "gbdt-1", "base": math.log(prior[1] / prior[0]),
+                       "rate": model.learning_rate, "trees": trees}, allow_nan=False).encode()
+
+
+def predict_artifact(data: bytes, row) -> float:
+    model = json.loads(data)
+    if model["format"] != "gbdt-1":
+        raise ValueError("Retrain the model")
+    values = np.asarray(row, dtype=np.float32)
+    score = model["base"]
+    for tree in model["trees"]:
+        node = 0
+        for _ in range(len(tree)):
+            left, right, feature, threshold, value = tree[node]
+            if left == -1:
+                score += model["rate"] * value
+                break
+            node = left if float(values[feature]) <= threshold else right
+        else:
+            raise ValueError("Malformed model")
+    return 1 / (1 + math.exp(-score))

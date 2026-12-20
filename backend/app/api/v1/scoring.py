@@ -110,7 +110,7 @@ def list_models(ctx: Ctx = Depends(get_ctx)):
 @router.post("/train", status_code=201)
 def train_model(use_simulated_if_sparse: bool = True, ctx: Ctx = Depends(writer)):
     try:
-        m = S.train_conversion_model(ctx.db, ctx.org_id, use_simulated_if_sparse=use_simulated_if_sparse)
+        m = S.train_conversion_model(ctx.db, ctx.org_id, use_simulated_if_sparse=use_simulated_if_sparse and ctx.org.is_demo)
     except ValueError as exc:
         raise AppError(str(exc), code="insufficient_training_data", status_code=422) from exc
     ctx.db.commit()

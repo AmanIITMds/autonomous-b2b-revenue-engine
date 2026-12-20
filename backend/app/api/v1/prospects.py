@@ -5,10 +5,11 @@ import uuid
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy import func, select
 
+from app.core.config import settings
 from app.core.deps import Ctx, get_ctx, writer
 from app.core.errors import AppError, NotFound
 from app.integrations.apollo.client import get_apollo
-from app.models import ImportBatch, Prospect, ProspectSource
+from app.models import EmailDraft, Contact, Organization, ImportBatch, Prospect, ProspectSource
 from app.schemas import ApolloSearchRequest, BulkIdsRequest, ProspectCreate, ProspectUpdate, serialize_prospect
 from app.services import enrichment as enrich_svc
 from app.services import normalize as N
@@ -61,7 +62,7 @@ def create_prospect(body: ProspectCreate, ctx: Ctx = Depends(writer)):
 
 @router.post("/import", status_code=201)
 async def import_prospects_csv(file: UploadFile = File(...), ctx: Ctx = Depends(writer)):
-    data = await file.read()
+    data = await file.read(settings.max_upload_bytes + 1)
     text = P.validate_upload(file.filename, file.content_type, data)
     summary = P.import_csv(ctx.db, ctx.org_id, filename=file.filename or "upload.csv", text=text,
                            user_id=ctx.user.id, is_demo=ctx.org.is_demo)
@@ -95,6 +96,8 @@ def list_import_batches(ctx: Ctx = Depends(get_ctx)):
 @router.post("/apollo-search")
 def apollo_search(body: ApolloSearchRequest, ctx: Ctx = Depends(writer)):
     apollo = get_apollo()
+    if not settings.sandbox and apollo.mode == "mock":
+        raise AppError("Apollo is not connected", status_code=409)
     results = apollo.search_people(
         titles=body.titles, industries=body.industries, countries=body.countries,
         employee_min=body.employee_min, employee_max=body.employee_max, limit=body.limit,
@@ -150,6 +153,7 @@ def get_prospect(prospect_id: uuid.UUID, ctx: Ctx = Depends(get_ctx)):
 
 @router.put("/{prospect_id}")
 def update_prospect(prospect_id: uuid.UUID, body: ProspectUpdate, ctx: Ctx = Depends(writer)):
+    ctx.db.scalar(select(Organization.id).where(Organization.id == ctx.org_id).with_for_update())
     p = ctx.db.execute(select(Prospect).where(Prospect.id == prospect_id, Prospect.organization_id == ctx.org_id)).scalar_one_or_none()
     if not p:
         raise NotFound("Prospect not found")
@@ -162,6 +166,18 @@ def update_prospect(prospect_id: uuid.UUID, body: ProspectUpdate, ctx: Ctx = Dep
         em = N.normalize_email(body.email)
         if not em:
             raise AppError("Invalid email format", status_code=422)
+        if em != p.contact.email:
+            if ctx.db.scalar(select(Contact.id).where(Contact.organization_id == ctx.org_id, Contact.email == em)):
+                raise AppError("Email already in use", status_code=409)
+            drafts = ctx.db.scalars(select(EmailDraft).where(EmailDraft.organization_id == ctx.org_id,
+                EmailDraft.prospect_id == p.id).with_for_update()).all()
+            if any(d.status in {"submitted", "submitting", "queued", "sent", "uncertain"} for d in drafts):
+                raise AppError("Keep the original recipient for delivery tracking", status_code=409)
+            for draft in drafts:
+                if draft.status == "approved":
+                    draft.status = "pending_approval"
+                    draft.version += 1
+            p.outreach_approved_at = None
         p.contact.email = em
         p.contact.email_status = N.email_quality(em, p.company.domain if p.company else None)
     if body.linkedin_url is not None:

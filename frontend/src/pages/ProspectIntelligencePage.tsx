@@ -29,6 +29,17 @@ export function ProspectIntelligencePage() {
     enabled: Boolean(selectedId),
   });
 
+  const source = useMutation({
+    mutationFn: (body: Record<string, FormDataEntryValue>) => apiFetch(`/research/${selectedId}/sources`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+    onSuccess: () => {
+      setErr(null);
+      qc.invalidateQueries({ queryKey: ['company-intel', selectedId] });
+    },
+    onError: (e: Error) => setErr(e.message),
+  });
+
   const enrichMut = useMutation({
     mutationFn: () => apiFetch('/enrichment/run', { method: 'POST', body: JSON.stringify({ company_id: selectedId, force_refresh: true }) }),
     onSuccess: () => {
@@ -64,7 +75,7 @@ export function ProspectIntelligencePage() {
         title="Prospect Intelligence"
         subtitle="Enrichment waterfall attribution, AI account research, and evidence-backed buying signals"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={selectedId}
               onChange={(e) => setParams({ company: e.target.value })}
@@ -84,9 +95,23 @@ export function ProspectIntelligencePage() {
         }
       />
 
-      <ErrorBanner message={err} />
+      <ErrorBanner message={err || intel.error?.message || companies.error?.message} />
+      {selectedId && <details className="bg-white border border-slate-200 rounded-lg p-4 mb-4 text-sm">
+        <summary className="cursor-pointer font-medium">Add a research source</summary>
+        <form key={selectedId} className="grid gap-3 mt-3" onSubmit={event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          source.mutate(Object.fromEntries(new FormData(form)), {onSuccess: () => form.reset()});
+        }}>
+          <p>Paste permitted public text for this account. Research checks quotes against the saved text. The URL is for attribution.</p>
+          <input className="border p-2 rounded" name="url" type="url" placeholder="https://company.com/news" aria-label="Source URL" required />
+          <textarea className="border p-2 rounded" name="content" minLength={40} maxLength={20000} required aria-label="Source text" placeholder="Paste the source text here" />
+          <button className="bg-slate-900 text-white rounded p-2" disabled={source.isPending}>Save source</button>
+          {source.isSuccess && <span role="status">Source saved. Run research to refresh signals.</span>}
+        </form>
+      </details>}
 
-      {intel.isLoading || !data ? (
+      {!companies.isLoading && !selectedId ? <p>Import prospects with company information to begin research.</p> : intel.isLoading || !data ? (
         <LoadingState label="Loading account intelligence..." />
       ) : (
         <div className="space-y-6">
